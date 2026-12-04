@@ -1,0 +1,135 @@
+package io.quarkiverse.fory.deployment;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.MediaType;
+
+import org.jboss.resteasy.reactive.server.util.ScoreSystem;
+import org.jboss.shrinkwrap.api.ShrinkWrap;
+import org.jboss.shrinkwrap.api.asset.StringAsset;
+import org.jboss.shrinkwrap.api.spec.JavaArchive;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import io.quarkus.runtime.StartupEvent;
+import io.quarkus.test.QuarkusDevModeTest;
+
+/**
+ * With {@code quarkus.fory.json.enabled=true}, {@code ForyJsonSerializer} must be resolved as the
+ * single build-time writer for JSON endpoints. Because its {@code isWriteable} only accepted JSON
+ * media types, Quarkus REST keeps a list of candidate writers per endpoint and reports
+ * {@code Multiple writers set at build time: [io.quarkiverse.fory.ForyJsonSerializer,
+ * org.jboss.resteasy.reactive.server.providers.serialisers.ServerStringMessageBodyHandler]} on the
+ * Dev UI endpoint scores, meaning the writers are tried in order on every request.
+ *
+ * <p>
+ * The endpoint score diagnostics are only computed for development mode deployments inside the
+ * runtime class loader, so the startup observer in this test writes them to a temporary file that
+ * the test class can read.
+ */
+public class ForyJsonEndpointScoreTest {
+
+    private static final String PROBE_FILE_PROPERTY = "java.io.tmpdir";
+
+    @RegisterExtension
+    static final QuarkusDevModeTest test = new QuarkusDevModeTest()
+            .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class)
+                    .addClasses(HelloResource.class, ScoreProbe.class)
+                    .addAsResource(new StringAsset("quarkus.fory.json.enabled=true\n"), "application.properties"));
+
+    static {
+        try {
+            Files.deleteIfExists(probeFile());
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static java.nio.file.Path probeFile() {
+        return java.nio.file.Path.of(System.getProperty(PROBE_FILE_PROPERTY), "fory-json-endpoint-score.txt");
+    }
+
+    @Path("/hello")
+    public static class HelloResource {
+
+        @GET
+        @Produces(MediaType.APPLICATION_JSON)
+        public String hello() {
+            return "hello";
+        }
+    }
+
+    @ApplicationScoped
+    public static class ScoreProbe {
+
+        static java.nio.file.Path probeFile() {
+            return java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "fory-json-endpoint-score.txt");
+        }
+
+        void onStart(@Observes StartupEvent ev) throws IOException {
+            List<String> lines = new ArrayList<>();
+            ScoreSystem.EndpointScores scores = ScoreSystem.latestScores;
+            if (scores == null) {
+                lines.add("NO_SCORES");
+            } else {
+                for (ScoreSystem.EndpointScore endpoint : scores.endpoints) {
+                    if (!endpoint.className.contains("ForyJsonEndpointScoreTest")) {
+                        continue;
+                    }
+                    for (ScoreSystem.Diagnostic diagnostic : endpoint.diagnostics
+                            .getOrDefault(ScoreSystem.Category.Writer, List.of())) {
+                        lines.add(diagnostic.message);
+                    }
+                }
+            }
+            Files.write(probeFile(), lines, StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    public void jsonWriterIsTheSingleWriterSetAtBuildTime() throws Exception {
+        List<String> writerDiagnostics = readProbeLines();
+
+        assertTrue(
+                writerDiagnostics
+                        .contains("Single writer set at build time: io.quarkiverse.fory.ReactiveForyJsonSerializer"),
+                "expected the ReactiveForyJsonSerializer single-writer diagnostic, got: " + writerDiagnostics);
+        assertTrue(
+                writerDiagnostics.stream().noneMatch(d -> d.startsWith("Multiple writers set at build time")),
+                "unexpected writer diagnostics: " + writerDiagnostics);
+
+        HttpURLConnection connection = (HttpURLConnection) new URL("http://localhost:8080/hello").openConnection();
+        assertEquals(200, connection.getResponseCode());
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
+            assertEquals("\"hello\"", reader.readLine());
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static List<String> readProbeLines() throws IOException, InterruptedException {
+        java.nio.file.Path probeFile = probeFile();
+        for (int i = 0; i < 50 && !Files.exists(probeFile); i++) {
+            Thread.sleep(200);
+        }
+        assertTrue(Files.exists(probeFile), "startup observer did not write the probe file");
+        return Files.readAllLines(probeFile, StandardCharsets.UTF_8);
+    }
+}
