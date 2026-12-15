@@ -251,10 +251,14 @@ class ForyProcessor {
                 .setMediaTypeStrings(List.of("application/json"))
                 .setRuntimeType(type)
                 .setBuiltin(true).build());
-        // the writer carries AllWriteableMarker, so Quarkus REST resolves it as the single
-        // build-time writer for JSON endpoints; the marker is reactive-stack-only, hence the subclass
+        // the server writer carries AllWriteableMarker, so Quarkus REST resolves it as the single
+        // build-time writer for JSON endpoints; the marker is reactive-stack-only, hence the subclass.
+        // The client writer stays ForyJsonSerializer, whose isWriteable stays scoped to JSON media
+        // types instead of claiming every candidate entity.
         additionalWriters.produce(new MessageBodyWriterBuildItem.Builder(
-                ReactiveForyJsonSerializer.class.getName(), Object.class.getName())
+                type == RuntimeType.SERVER ? ReactiveForyJsonSerializer.class.getName()
+                        : ForyJsonSerializer.class.getName(),
+                Object.class.getName())
                 .setMediaTypeStrings(List.of("application/json"))
                 .setRuntimeType(type)
                 .setBuiltin(true).build());

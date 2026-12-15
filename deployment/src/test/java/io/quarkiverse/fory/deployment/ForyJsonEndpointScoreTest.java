@@ -10,8 +10,10 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -45,7 +47,7 @@ import io.quarkus.test.QuarkusDevModeTest;
  */
 public class ForyJsonEndpointScoreTest {
 
-    private static final String PROBE_FILE_PROPERTY = "java.io.tmpdir";
+    private static final String PROBE_PATH_PROPERTY = "fory.json.endpoint.score.probe.path";
 
     @RegisterExtension
     static final QuarkusDevModeTest test = new QuarkusDevModeTest()
@@ -54,15 +56,14 @@ public class ForyJsonEndpointScoreTest {
                     .addAsResource(new StringAsset("quarkus.fory.json.enabled=true\n"), "application.properties"));
 
     static {
-        try {
-            Files.deleteIfExists(probeFile());
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
-        }
+        // a unique probe path per run keeps concurrent runs from colliding in java.io.tmpdir
+        System.setProperty(PROBE_PATH_PROPERTY, java.nio.file.Path
+                .of(System.getProperty("java.io.tmpdir"), "fory-json-endpoint-score-" + UUID.randomUUID() + ".txt")
+                .toString());
     }
 
     private static java.nio.file.Path probeFile() {
-        return java.nio.file.Path.of(System.getProperty(PROBE_FILE_PROPERTY), "fory-json-endpoint-score.txt");
+        return java.nio.file.Path.of(System.getProperty(PROBE_PATH_PROPERTY));
     }
 
     @Path("/hello")
@@ -79,7 +80,7 @@ public class ForyJsonEndpointScoreTest {
     public static class ScoreProbe {
 
         static java.nio.file.Path probeFile() {
-            return java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "fory-json-endpoint-score.txt");
+            return java.nio.file.Path.of(System.getProperty(ForyJsonEndpointScoreTest.PROBE_PATH_PROPERTY));
         }
 
         void onStart(@Observes StartupEvent ev) throws IOException {
@@ -98,7 +99,12 @@ public class ForyJsonEndpointScoreTest {
                     }
                 }
             }
-            Files.write(probeFile(), lines, StandardCharsets.UTF_8);
+            // publish the probe only once fully written: the test waits for the target file to
+            // exist, so a partially written file must never be visible under the target name
+            java.nio.file.Path target = probeFile();
+            java.nio.file.Path staging = target.resolveSibling(target.getFileName() + ".staging");
+            Files.write(staging, lines, StandardCharsets.UTF_8);
+            Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
