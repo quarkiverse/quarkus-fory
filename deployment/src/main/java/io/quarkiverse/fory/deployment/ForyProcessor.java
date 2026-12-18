@@ -20,6 +20,7 @@ import io.quarkiverse.fory.ForyProducer;
 import io.quarkiverse.fory.ForyRecorder;
 import io.quarkiverse.fory.ForySerialization;
 import io.quarkiverse.fory.ForySerializer;
+import io.quarkiverse.fory.ReactiveForyJsonSerializer;
 import io.quarkiverse.fory.ReactiveForySerializer;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanContainerBuildItem;
@@ -250,8 +251,15 @@ class ForyProcessor {
                 .setMediaTypeStrings(List.of("application/json"))
                 .setRuntimeType(type)
                 .setBuiltin(true).build());
+        // the server writer carries AllWriteableMarker, so Quarkus REST resolves it as the single
+        // build-time writer for JSON endpoints; the marker is reactive-stack-only, hence the subclass.
+        // Both writers keep the scoped isWriteable of ForyJsonSerializer, so vendor JSON subtypes
+        // reached through the writer lookup's structured suffix expansion are declined at request
+        // time instead of being claimed by the single build-time writer.
         additionalWriters.produce(new MessageBodyWriterBuildItem.Builder(
-                ForyJsonSerializer.class.getName(), Object.class.getName())
+                type == RuntimeType.SERVER ? ReactiveForyJsonSerializer.class.getName()
+                        : ForyJsonSerializer.class.getName(),
+                Object.class.getName())
                 .setMediaTypeStrings(List.of("application/json"))
                 .setRuntimeType(type)
                 .setBuiltin(true).build());
