@@ -47,6 +47,8 @@ import io.quarkus.test.QuarkusDevModeTest;
  */
 public class ForyJsonEndpointScoreTest {
 
+    private static final String VENDOR_JSON = "application/vnd.example+json";
+    private static final String VENDOR_BODY = "{\"writer\":\"fallback\"}";
     private static final String PROBE_PATH_PROPERTY = "fory.json.endpoint.score.probe.path";
 
     @RegisterExtension
@@ -74,6 +76,15 @@ public class ForyJsonEndpointScoreTest {
         public String hello() {
             return "hello";
         }
+
+        @GET
+        @Path("/vendor")
+        @Produces(VENDOR_JSON)
+        public String vendorJson() {
+            // The built-in String writer returns the pre-serialized JSON as-is.
+            // Fory would instead serialize the String into a quoted JSON string.
+            return VENDOR_BODY;
+        }
     }
 
     @ApplicationScoped
@@ -90,7 +101,8 @@ public class ForyJsonEndpointScoreTest {
                 lines.add("NO_SCORES");
             } else {
                 for (ScoreSystem.EndpointScore endpoint : scores.endpoints) {
-                    if (!endpoint.className.contains("ForyJsonEndpointScoreTest")) {
+                    if (!endpoint.className.contains("ForyJsonEndpointScoreTest")
+                            || !endpoint.produces.contains(MediaType.APPLICATION_JSON_TYPE)) {
                         continue;
                     }
                     for (ScoreSystem.Diagnostic diagnostic : endpoint.diagnostics
@@ -125,6 +137,24 @@ public class ForyJsonEndpointScoreTest {
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
             assertEquals("\"hello\"", reader.readLine());
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    @Test
+    public void vendorJsonFallsBackToTheStringWriter() throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL("http://localhost:8080/hello/vendor").openConnection();
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(5000);
+        connection.setRequestProperty("Accept", VENDOR_JSON);
+        try {
+            assertEquals(200, connection.getResponseCode());
+            MediaType contentType = MediaType.valueOf(connection.getContentType());
+            assertEquals(VENDOR_JSON, contentType.getType() + "/" + contentType.getSubtype());
+            try (var body = connection.getInputStream()) {
+                assertEquals(VENDOR_BODY, new String(body.readAllBytes(), StandardCharsets.UTF_8));
+            }
         } finally {
             connection.disconnect();
         }
